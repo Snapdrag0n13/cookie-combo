@@ -1,20 +1,21 @@
-// Fate panel, stage 3. Local loader: run this file as a browser DevTools Snippet.
+// Fate panel, stage 4. Local loader: run this file as a browser DevTools Snippet.
 (() => {
   'use strict';
-  if (document.querySelector('#fate-panel-stage1,#fate-panel-stage2')) {
-    alert('Reload the game tab to close the older panel, then load Stage 3.');
+  if (document.querySelector('#fate-panel-stage1,#fate-panel-stage2,#fate-panel-stage3')) {
+    alert('Reload the game tab to close the older panel, then load Stage 4.');
     return;
   }
-  if (document.getElementById('fate-panel-stage3')) return;
+  if (document.getElementById('fate-panel-stage4')) return;
   const key = 'fate-panel.stage1.settings';
   const effects = ['Frenzy','Click Frenzy','Building Special','Elder Frenzy','Lucky','Cookie Storm','Cookie Storm Drop','Sugar Lump','Blab','Clot','Ruin','Cursed Finger'];
-  const settings = {master: false, status: false, planner: false, combo: false, rehearsal: false, mode: '1', dry: true, depth: 100, wanted: []};
+  const settings = {stage:4, master: false, status: false, planner: false, combo: false, rehearsal: false, live: false, sell: false, buy: false, mode: '1', dry: true, depth: 100, wanted: []};
   let storageError = '';
   try {
     const saved = JSON.parse(localStorage.getItem(key)) || {};
     for (const name of Object.keys(settings)) {
       if (typeof settings[name] === 'boolean' && typeof saved[name] === 'boolean') settings[name] = saved[name];
     }
+    if (saved.stage !== 4) settings.dry = true;
     if (['1','2','4'].includes(saved.mode)) settings.mode = saved.mode;
     if (Number.isInteger(saved.depth) && saved.depth >= 1 && saved.depth <= 1000) settings.depth = saved.depth;
     if (Array.isArray(saved.wanted)) settings.wanted = effects.filter(e => saved.wanted.includes(e));
@@ -85,7 +86,7 @@
   }
 
   const host = document.createElement('div');
-  host.id = 'fate-panel-stage3';
+  host.id = 'fate-panel-stage4';
   host.style.cssText = 'position:fixed;bottom:8px;right:8px;z-index:99999';
   document.body.append(host);
   const root = host.attachShadow({mode:'open'});
@@ -94,8 +95,8 @@
     section{max-height:61vh;overflow:auto} summary,label{cursor:pointer} label{display:inline-block;margin:4px 9px 2px 0}
     pre{white-space:pre-wrap;font:inherit;margin:6px 0} table{border-collapse:collapse;width:100%} td,th{text-align:left;padding:2px 6px;border-top:1px solid #61564b}
     .live{background:#394c37;font-weight:600} small{color:#dfcbb5}
-  </style><details open><summary>FtHoF · Stage 3</summary><section><div id="controls"></div>
-  <small>Read-only · Alt+Shift+X turns master off</small><pre id="message"></pre><pre id="stats"></pre>
+  </style><details open><summary>FtHoF · Stage 4</summary><section><div id="controls"></div>
+  <small>Alt+Shift+X turns master off</small><pre id="message"></pre><pre id="stats"></pre>
   <fieldset id="finder" hidden><legend>Combo finder</legend>
   <label>Search depth (1–1000 casts) <input id="depth" type="number" min="1" max="1000" step="1"></label>
   <div>Choose effects for consecutive casts, in any order.</div><div id="effects"></div>
@@ -105,6 +106,9 @@
   <label>Start <select id="target"></select></label><button type="button" id="rehearse">Rehearse</button>
   <div>Snapshot only. Spawned cookies stay on screen between casts. No passive income or mana regeneration.</div>
   <pre id="preview" aria-live="polite"></pre></fieldset>
+  <fieldset id="liveBox" hidden><legend>Live single or double cast</legend>
+  <div>Rehearse the next cast with Dry run on. Switch Dry run off to queue that exact plan.</div>
+  <button id="execute" type="button">Run rehearsed casts</button><pre id="liveStatus" aria-live="polite"></pre></fieldset>
   <div id="forecast"></div><details><summary>Action log</summary><pre id="log"></pre></details></section></details>`;
   const el = id => root.getElementById(id);
   const history = [];
@@ -120,12 +124,13 @@
     catch { storageError = 'Settings apply to this tab only. Storage write failed.'; }
   }
   function change(name, value, reason) {
+    if (queued !== null || (name === 'master' && !value)) cancel(reason);
     settings[name] = inputs[name].checked = value;
     save();
     log(reason + ' · ' + name + (value ? ' on' : ' off'));
     render();
   }
-  for (const [name, title] of Object.entries({master:'Master',status:'Live readings',planner:'Forecast',combo:'Combo finder',rehearsal:'Cast rehearsal',dry:'Dry run'})) {
+  for (const [name, title] of Object.entries({master:'Master',status:'Live readings',planner:'Forecast',combo:'Combo finder',rehearsal:'Cast rehearsal',live:'Live casts',sell:'Sell towers',buy:'Rebuy towers',dry:'Dry run'})) {
     const label = document.createElement('label');
     const input = inputs[name] = document.createElement('input');
     input.type = 'checkbox';
@@ -306,7 +311,7 @@
   // Immediate sequence, no mana regeneration or cookie clicks between casts.
   // Trade quotes follow buy()/sell() per-unit rounding, including free buildings.
   function simulate(s, count, start) {
-    const steps = [];
+    const steps = [], actions = [];
     const require = (ok, reason) => { if (!ok) throw Error(reason); };
     let mana = s.mana, bank = s.bank, towers = s.towers, cast = 0, tradeCost = 0;
     const maxAt = n => capacity(n,s.level);
@@ -318,6 +323,7 @@
       const adjusted = chance + 0.15 * cast;
       const row = predict(seed,start+cast,adjusted,extra,buildings-(s.towers-towers),df);
       const effect = row[row[1] === 'Success' ? 2 : 3];
+      actions.push({kind:'cast',index:start+cast,towers,cost,chance:adjusted,golden:s.golden+cast,branch:row[1],effect});
       steps.push('#' + row[0] + ' · ' + row[1] + ' · ' + effect + ' | mana ' + describe(mana) + ' → ' + describe(mana-cost) +
         ' | ' + (s.golden+cast) + ' counted | backfire ' + describe(Math.min(1,adjusted)*100) + '%');
       mana -= cost;
@@ -358,6 +364,7 @@
         const requiredBank = Math.max(0,rebuy-proceeds);
         require(bank >= requiredBank, 'Rebuy requires ' + describe(rebuy) + ' cookies. After sale proceeds, the starting bank needs ' +
           describe(requiredBank) + '; available ' + describe(bank) + '.');
+        actions.push({kind:'sale',keep,rebuy,proceeds});
         steps.push('Sell ' + (towers-keep) + ' towers → keep ' + keep + ' | proceeds ' + describe(proceeds));
         bank += proceeds;
         towers = keep;
@@ -391,7 +398,7 @@
       }
       steps.push('End · towers ' + towers + ' | mana ' + describe(mana) + ' | cookie cost ' +
         describe(tradeCost) + ' | lumps used ' + (count === 4 ? 1 : 0));
-      return {ok:true, steps};
+      return {ok:true, steps,actions};
     } catch (error) {
       return {ok:false,steps:[...steps,'Blocked · ' + error.message]};
     }
@@ -402,13 +409,15 @@
   resetTargets();
   el('mode').value = settings.mode;
   el('mode').onchange = () => {
+    cancel('Mode changed');
     settings.mode = el('mode').value;
     save();
     log('Rehearsal length ' + settings.mode);
     el('preview').textContent = '';
   };
-  el('target').onchange = () => { el('preview').textContent = ''; log('Rehearsal start ' + el('target').value); };
+  el('target').onchange = () => { cancel('Target changed'); el('preview').textContent = ''; log('Rehearsal start ' + el('target').value); };
   el('rehearse').onclick = () => {
+    cancel('New rehearsal');
     const selected = el('target').value;
     render();
     if (el('sim').hidden || el('rehearse').disabled || selected !== el('target').value) return;
@@ -416,6 +425,11 @@
       const state = snapshot(window.Game);
       const start = selected === 'next' ? state.args[1] : Number(selected);
       const plan = simulate(state,Number(settings.mode),start);
+      const count = Number(settings.mode);
+      if (plan.ok && start === state.args[1] && [1,2].includes(count)) {
+        ticket = {count,key:fingerprint(window.Game,state,plan)};
+        el('liveStatus').textContent = 'Rehearsed · ' + plan.steps.join('\n');
+      } else el('liveStatus').textContent = 'Live mode requires a successful rehearsal at the current cast index.';
       const heading = (plan.ok ? 'Rehearsal complete' : 'Rehearsal blocked') + ' · ' + new Date().toLocaleTimeString();
       const context = start === state.args[1] ? 'Starting from current readings.' :
         'Future cast index with current resources. Intervening casts and their costs are excluded.';
@@ -428,10 +442,155 @@
     }
   };
 
+  const forceNames = {
+    'multiply cookies':'Lucky','frenzy':'Frenzy','click frenzy':'Click Frenzy','building special':'Building Special',
+    'blood frenzy':'Elder Frenzy','cookie storm':'Cookie Storm','cookie storm drop':'Cookie Storm Drop',
+    'free sugar lump':'Sugar Lump','blab':'Blab','clot':'Clot','ruin cookies':'Ruin','cursed finger':'Cursed Finger'
+  };
+  let ticket = null, queued = null, running = false;
+  function must(condition, reason) { if (!condition) throw Error(reason); }
+  function report(text) { el('liveStatus').textContent = text; log(text); }
+  function cancel(reason) {
+    if (queued !== null) {
+      clearTimeout(queued);
+      queued = null;
+      report('Cancelled · ' + reason);
+    }
+    ticket = null;
+  }
+  function fingerprint(g,state,plan) {
+    // Passive income and mana regeneration are fine if preflight still passes
+    // and neither cast outcomes nor trade counts/prices change.
+    return JSON.stringify([g.version,g.season,state.args,state.towers,state.level,state.golden,
+      state.protectedCounts,g.dragonAura,g.dragonAura2,Object.keys(g.buffs).filter(k=>g.hasBuff(k)).sort(),
+      plan.actions]);
+  }
+  function currentPlan(saved) {
+    const g = window.Game;
+    must(settings.master && settings.live && !settings.dry, 'Master, Live casts and Dry run switches changed.');
+    must(g?.ready && [2.031,2.058].includes(g.version) && !g.OnAscend && !g.AscendTimer && !g.promptOn,
+      'A supported game must be open and outside an ascension or prompt.');
+    must(saved && Number(settings.mode) === saved.count && [1,2].includes(saved.count),
+      'Rehearse the current single or double cast first.');
+    const tower = g.Objects['Wizard tower'];
+    must(tower.level > 0 && tower.minigameLoaded, 'Grimoire unavailable.');
+    const state = snapshot(g), plan = simulate(state,saved.count,state.args[1]);
+    must(plan.ok,plan.steps.at(-1));
+    must(fingerprint(g,state,plan) === saved.key,'Game state or trade plan changed. Rehearse again.');
+    const sale = plan.actions.find(a=>a.kind === 'sale');
+    if (sale) {
+      must(settings.sell && settings.buy,'Enable both Sell towers and Rebuy towers for this double cast.');
+      must(g.buyMode === 1,'Select Buy in the game store so the planned rebuy is available.');
+      // Match the game’s sequential floating-point additions and deductions.
+      let balance = state.bank;
+      for (let n=state.towers;n>sale.keep;n--) balance += Math.floor(state.priceAt(n)*state.refund);
+      for (let n=sale.keep;n<state.towers;n++) {
+        const price = state.priceAt(n);
+        must(Number.isFinite(balance) && balance >= price,'Insufficient cookies for full tower restoration.');
+        balance -= price;
+      }
+    }
+    return {g,tower,state,plan,sale};
+  }
+  function castAndVerify(g,tower,expected) {
+    const m = tower.minigame, spell = m.spells['hand of fate'];
+    const [seed,index,chance,extra,buildings,df] = predictionInputs(g,m);
+    const row = predict(seed,index,chance,extra,buildings,df);
+    must(index === expected.index && tower.amount === expected.towers && g.shimmerTypes.golden.n === expected.golden &&
+      Math.abs(chance-expected.chance) < 1e-12 && row[1] === expected.branch &&
+      row[row[1] === 'Success' ? 2 : 3] === expected.effect &&
+      m.magicM === capacity(tower.amount,tower.level) && m.getSpellCost(spell) === expected.cost && m.magic >= expected.cost,
+      'Mana, tower count, spell index, or expected outcome changed before cast #' + expected.index);
+    const before = new Set(g.shimmers), mana = m.magic;
+    log('Cast request #' + index + ' · ' + expected.effect);
+    const ok = m.castSpell(spell);
+    const spawned = g.shimmers.filter(s=>!before.has(s) && s.type === 'golden');
+    must(ok && m.spellsCastTotal === index+1 && spawned.length === 1 &&
+      g.shimmerTypes.golden.n === expected.golden+1 && m.magic === mana-expected.cost,
+      'Game reported a different cast, shimmer count or mana change at #' + index);
+    const shimmer = spawned[0];
+    log('Observed #' + index + ' · ' + String(shimmer.force));
+    must(forceNames[shimmer.force] === expected.effect && !!shimmer.wrath === (expected.branch === 'Backfire'),
+      'Spawned cookie differed from the rehearsal at #' + index);
+  }
+  function execute(saved) {
+    const {g,tower,state,plan,sale} = currentPlan(saved);
+    let saleStarted = false;
+    const casts = plan.actions.filter(a=>a.kind === 'cast');
+    try {
+      castAndVerify(g,tower,casts[0]);
+      if (sale) {
+        must(tower.amount === state.towers && g.buyMode === 1 && tower.getSellMultiplier() === state.refund,
+          'Tower sale conditions changed after the first cast.');
+        let balance = g.cookies, quotedBuy = 0, quotedSell = 0;
+        for (let n=tower.amount;n>sale.keep;n--) {
+          const refund = Math.floor(state.priceAt(n)*state.refund);
+          balance += refund; quotedSell += refund;
+        }
+        const saleBalance = balance;
+        for (let n=sale.keep;n<tower.amount;n++) {
+          const price = state.priceAt(n);
+          must(balance >= price,'Rebuy funds changed after the first cast.');
+          balance -= price; quotedBuy += price;
+        }
+        must(quotedSell === sale.proceeds && quotedBuy === sale.rebuy,'Trade prices changed after the first cast.');
+        log('Sell request · ' + (state.towers-sale.keep) + ' towers');
+        saleStarted = true;
+        tower.sell(state.towers-sale.keep);
+        log('Tower count after sale · ' + tower.amount);
+        must(tower.amount === sale.keep && g.cookies === saleBalance,'Tower sale differed from its quote.');
+        tower.minigame.computeMagicM();
+      }
+      if (casts.length === 2) castAndVerify(g,tower,casts[1]);
+    } finally {
+      if (saleStarted) {
+        const missing = state.towers-tower.amount;
+        if (missing > 0) {
+          // Restore only this transaction's towers, including a partial sale.
+          must(tower.amount >= sale.keep && g.buyMode === 1,
+            'Cannot safely restore towers. Original count ' + state.towers + ', current ' + tower.amount);
+          let available = g.cookies, total = 0;
+          for (let n=tower.amount;n<state.towers;n++) {
+            const price = state.priceAt(n);
+            must(Number.isFinite(price) && available >= price,'Recovery blocked by price or funds. Missing ' + missing + ' towers.');
+            available -= price; total += price;
+          }
+          must(total <= sale.rebuy,'Recovery quote exceeds the approved rebuy budget. Missing ' + missing + ' towers.');
+          log('Rebuy request · ' + missing + ' towers for ' + formatNumber(total));
+          try { tower.buy(missing); } finally {
+            log('Tower count after rebuy · ' + tower.amount + ' / ' + state.towers);
+          }
+          must(tower.amount === state.towers,'Rebuy incomplete. Missing ' + (state.towers-tower.amount) + ' towers.');
+          must(g.cookies === available,'Rebuy bank balance differs from the quote. Check the action log.');
+        }
+        tower.minigame.computeMagicM();
+      }
+    }
+  }
+  el('execute').onclick = () => {
+    if (running || queued !== null) return;
+    try {
+      currentPlan(ticket);
+      const saved = ticket;
+      report('Queued for 2 seconds · Alt+Shift+X to abort');
+      queued = setTimeout(() => {
+        queued = null; running = true;
+        try {
+          must(saved === ticket,'Rehearsal changed.');
+          execute(saved);
+          report('Completed · ' + saved.count + ' verified live cast(s).');
+        } catch (err) { report('Stopped · ' + err.message); }
+        finally { running = false; ticket = null; render(); }
+      },2000);
+    } catch (err) { report('Blocked · ' + err.message); }
+  };
+
   function render() {
     let message = 'Master off.';
     try {
       const g = window.Game, fc = window.FrozenCookies;
+      el('liveBox').hidden = !(settings.master && settings.live);
+      el('execute').disabled = settings.dry || !ticket || queued !== null || running;
       el('sim').hidden = !(settings.master && settings.rehearsal);
       el('rehearse').disabled = true;
       if (el('sim').hidden) el('preview').textContent = '';
