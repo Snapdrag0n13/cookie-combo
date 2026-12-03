@@ -8,7 +8,7 @@ Cookie Combo helps you find, rehearse, and run Force the Hand of Fate combos in 
 2. Edit the bookmark and paste the entire line below into its URL field.
 
    ```text
-   javascript:void(Game.LoadMod('https://cdn.jsdelivr.net/gh/Snapdrag0n13/cookie-combo@main/cookie-combo-stage5.js'))
+   javascript:void(Game.LoadMod('https://cdn.jsdelivr.net/gh/Snapdrag0n13/cookie-combo@main/cookie-combo-stage5-1.js'))
    ```
 
 3. Open Cookie Clicker and click the bookmark.
