@@ -1,20 +1,21 @@
-// Fate panel, stage 2. Local loader: run this file as a browser DevTools Snippet.
+// Fate panel, stage 3. Local loader: run this file as a browser DevTools Snippet.
 (() => {
   'use strict';
-  if (document.getElementById('fate-panel-stage1')) {
-    alert('Reload the game tab to close Stage 1, then load the Stage 2 file.');
+  if (document.querySelector('#fate-panel-stage1,#fate-panel-stage2')) {
+    alert('Reload the game tab to close the older panel, then load Stage 3.');
     return;
   }
-  if (document.getElementById('fate-panel-stage2')) return;
+  if (document.getElementById('fate-panel-stage3')) return;
   const key = 'fate-panel.stage1.settings';
   const effects = ['Frenzy','Click Frenzy','Building Special','Elder Frenzy','Lucky','Cookie Storm','Cookie Storm Drop','Sugar Lump','Blab','Clot','Ruin','Cursed Finger'];
-  const settings = {master: false, status: false, planner: false, combo: false, dry: true, depth: 100, wanted: []};
+  const settings = {master: false, status: false, planner: false, combo: false, rehearsal: false, mode: '1', dry: true, depth: 100, wanted: []};
   let storageError = '';
   try {
     const saved = JSON.parse(localStorage.getItem(key)) || {};
     for (const name of Object.keys(settings)) {
       if (typeof settings[name] === 'boolean' && typeof saved[name] === 'boolean') settings[name] = saved[name];
     }
+    if (['1','2','4'].includes(saved.mode)) settings.mode = saved.mode;
     if (Number.isInteger(saved.depth) && saved.depth >= 1 && saved.depth <= 1000) settings.depth = saved.depth;
     if (Array.isArray(saved.wanted)) settings.wanted = effects.filter(e => saved.wanted.includes(e));
   } catch { storageError = 'Saved settings unavailable.'; }
@@ -84,7 +85,7 @@
   }
 
   const host = document.createElement('div');
-  host.id = 'fate-panel-stage2';
+  host.id = 'fate-panel-stage3';
   host.style.cssText = 'position:fixed;bottom:8px;right:8px;z-index:99999';
   document.body.append(host);
   const root = host.attachShadow({mode:'open'});
@@ -93,12 +94,17 @@
     section{max-height:61vh;overflow:auto} summary,label{cursor:pointer} label{display:inline-block;margin:4px 9px 2px 0}
     pre{white-space:pre-wrap;font:inherit;margin:6px 0} table{border-collapse:collapse;width:100%} td,th{text-align:left;padding:2px 6px;border-top:1px solid #61564b}
     .live{background:#394c37;font-weight:600} small{color:#dfcbb5}
-  </style><details open><summary>FtHoF · Stage 2</summary><section><div id="controls"></div>
+  </style><details open><summary>FtHoF · Stage 3</summary><section><div id="controls"></div>
   <small>Read-only · Alt+Shift+X turns master off</small><pre id="message"></pre><pre id="stats"></pre>
   <fieldset id="finder" hidden><legend>Combo finder</legend>
   <label>Search depth (1–1000 casts) <input id="depth" type="number" min="1" max="1000" step="1"></label>
   <div>Choose effects for consecutive casts, in any order.</div><div id="effects"></div>
   <button id="search" type="button">Find combos</button><pre id="results" aria-live="polite"></pre></fieldset>
+  <fieldset id="sim" hidden><legend>Cast rehearsal</legend>
+  <label>Mode <select id="mode"><option value="1">Single</option><option value="2">Double</option><option value="4">Quad</option></select></label>
+  <label>Start <select id="target"></select></label><button type="button" id="rehearse">Rehearse</button>
+  <div>Snapshot only. Spawned cookies stay on screen between casts. No passive income or mana regeneration.</div>
+  <pre id="preview" aria-live="polite"></pre></fieldset>
   <div id="forecast"></div><details><summary>Action log</summary><pre id="log"></pre></details></section></details>`;
   const el = id => root.getElementById(id);
   const history = [];
@@ -119,7 +125,7 @@
     log(reason + ' · ' + name + (value ? ' on' : ' off'));
     render();
   }
-  for (const [name, title] of Object.entries({master:'Master',status:'Live readings',planner:'Forecast',combo:'Combo finder',dry:'Dry run'})) {
+  for (const [name, title] of Object.entries({master:'Master',status:'Live readings',planner:'Forecast',combo:'Combo finder',rehearsal:'Cast rehearsal',dry:'Dry run'})) {
     const label = document.createElement('label');
     const input = inputs[name] = document.createElement('input');
     input.type = 'checkbox';
@@ -214,6 +220,7 @@
   }
   let resultSignature = '';
   function invalidate(message = '') {
+    if (resultSignature) { resetTargets(); el('preview').textContent = ''; }
     resultSignature = '';
     el('results').textContent = message;
   }
@@ -258,6 +265,9 @@
       const g = window.Game;
       const args = predictionInputs(g,g.Objects['Wizard tower'].minigame);
       const matches = findCombos(args,depth,wanted);
+      resetTargets();
+      el('preview').textContent = '';
+      for (const match of matches.slice(0,20)) el('target').add(new Option('#' + match.index + ' · ' + match.effects.join(' → '),String(match.index)));
       const lines = matches.slice(0,20).map(hit => {
         const ahead = hit.index - args[1];
         return '#' + hit.index + ' (+' + ahead + ')  ' + hit.effects.join(' → ');
@@ -274,10 +284,160 @@
     }
   };
 
+  function capacity(count, level) {
+    return Math.floor(4 + count ** 0.6 + Math.log((count + (level - 1) * 10) / 15 + 1) * 15);
+  }
+  const formatNumber = value => value.toLocaleString('en-US', {maximumSignificantDigits: 7});
+  function snapshot(g) {
+    const tower = g.Objects['Wizard tower'], m = tower.minigame;
+    const spell = m.spells['hand of fate'];
+    const discount = g.version === 2.058 ? 1 - 0.1 * g.auraMult('Supreme Intellect') : 1;
+    const priceAt = n => Math.ceil(g.modifyBuildingPrice(tower,
+      tower.basePrice * g.priceIncrease ** Math.max(0, n - tower.free)));
+    return {
+      args: predictionInputs(g,m), bank: g.cookies, mana: m.magic, max: m.magicM,
+      towers: tower.amount, level: tower.level, golden: g.shimmerTypes.golden.n,
+      lumps: g.lumps, refillReady: !!g.canRefillLump(), refund: tower.getSellMultiplier(),
+      priceAt, livePrice: tower.getPrice(), liveCost: m.getSpellCost(spell),
+      cost: max => Math.floor((spell.costMin + spell.costPercent * max) * discount),
+      protectedCounts: ['Farm','Bank','Temple','Wizard tower'].map(name => [name,g.Objects[name].amount])
+    };
+  }
+  // Immediate sequence, no mana regeneration or cookie clicks between casts.
+  // Trade quotes follow buy()/sell() per-unit rounding, including free buildings.
+  function simulate(s, count, start) {
+    const steps = [];
+    const require = (ok, reason) => { if (!ok) throw Error(reason); };
+    let mana = s.mana, bank = s.bank, towers = s.towers, cast = 0, tradeCost = 0;
+    const maxAt = n => capacity(n,s.level);
+    const describe = formatNumber;
+    function castOne() {
+      const cost = s.cost(maxAt(towers));
+      require(mana >= cost, 'Cast ' + (cast+1) + ' needs ' + cost + ' mana; available ' + describe(mana) + '.');
+      const [seed,,chance,extra,buildings,df] = s.args;
+      const adjusted = chance + 0.15 * cast;
+      const row = predict(seed,start+cast,adjusted,extra,buildings-(s.towers-towers),df);
+      const effect = row[row[1] === 'Success' ? 2 : 3];
+      steps.push('#' + row[0] + ' · ' + row[1] + ' · ' + effect + ' | mana ' + describe(mana) + ' → ' + describe(mana-cost) +
+        ' | ' + (s.golden+cast) + ' counted | backfire ' + describe(Math.min(1,adjusted)*100) + '%');
+      mana -= cost;
+      cast++;
+    }
+    function pair() {
+      castOne();
+      // Largest affordable tower count minimizes the number traded this pair.
+      let low = 1, high = s.towers, keep = 0;
+      while (low <= high) {
+        const mid = low + Math.floor((high-low)/2);
+        if (s.cost(maxAt(mid)) <= mana) { keep = mid; low = mid+1; }
+        else high = mid-1;
+      }
+      // Trading a few more towers in the first pair can preserve enough
+      // mana for the second pair when the 100-mana refill hits its limit.
+      if (count === 4 && cast === 1) {
+        let minFollowup = Infinity;
+        for (let n = 1; n <= s.towers; n++) {
+          const cap = maxAt(n), cost = s.cost(cap);
+          if (cost <= cap) { minFollowup = cost; break; }
+        }
+        while (keep > 0) {
+          const cap = maxAt(keep);
+          const remainder = Math.min(mana,cap) - s.cost(cap);
+          if (remainder >= 0 && Math.min(s.max,remainder+100) >= s.liveCost + minFollowup) break;
+          keep--;
+        }
+        require(keep, 'No feasible two-pair sequence with the original towers restored before the 100-mana refill.');
+      }
+      require(keep && s.cost(maxAt(keep)) <= Math.min(mana,maxAt(keep)),
+        'Insufficient mana for cast ' + (cast+1) + ' while keeping at least one tower.');
+      let proceeds = 0, rebuy = 0;
+      if (keep < towers) {
+        for (let n = towers; n > keep; n--) proceeds += Math.floor(s.priceAt(n)*s.refund);
+        for (let n = keep; n < towers; n++) rebuy += s.priceAt(n);
+        require(Number.isFinite(proceeds) && Number.isFinite(rebuy), 'Tower price exceeds the numeric range.');
+        const requiredBank = Math.max(0,rebuy-proceeds);
+        require(bank >= requiredBank, 'Rebuy requires ' + describe(rebuy) + ' cookies. After sale proceeds, the starting bank needs ' +
+          describe(requiredBank) + '; available ' + describe(bank) + '.');
+        steps.push('Sell ' + (towers-keep) + ' towers → keep ' + keep + ' | proceeds ' + describe(proceeds));
+        bank += proceeds;
+        towers = keep;
+        mana = Math.min(mana,maxAt(keep));
+      }
+      castOne();
+      if (keep < s.towers) {
+        steps.push('Rebuy ' + (s.towers-keep) + ' towers for ' + describe(rebuy) + ' cookies.');
+        bank -= rebuy;
+        tradeCost += rebuy - proceeds;
+        towers = s.towers;
+      }
+    }
+    try {
+      require([1,2,4].includes(count) && Number.isSafeInteger(start) && start >= s.args[1], 'Invalid cast sequence.');
+      require(Number.isFinite(bank) && bank >= 0 && Number.isFinite(mana) && mana >= 0 &&
+        Number.isSafeInteger(towers) && towers > 0 && mana <= s.max, 'Invalid bank, mana or tower readings.');
+      for (const [name,amount] of s.protectedCounts) require(amount >= 1, 'Protected building missing: ' + name);
+      require(maxAt(towers) === s.max && s.cost(s.max) === s.liveCost, 'Live mana capacity or spell cost differs from the model.');
+      if (count > 1) require(s.priceAt(towers) === s.livePrice && Number.isFinite(s.refund), 'Live tower pricing differs from the model.');
+      if (count === 4) {
+        require(s.lumps >= 1, 'Quad rehearsal requires one available sugar lump.');
+        require(s.refillReady, 'Shared sugar-lump refill cooldown is active.');
+      }
+      if (count === 1) castOne(); else pair();
+      if (count === 4) {
+        const after = Math.min(s.max,mana+100);
+        steps.push('Model one sugar-lump refill | mana ' + describe(mana) + ' → ' + describe(after));
+        mana = after;
+        pair();
+      }
+      steps.push('End · towers ' + towers + ' | mana ' + describe(mana) + ' | cookie cost ' +
+        describe(tradeCost) + ' | lumps used ' + (count === 4 ? 1 : 0));
+      return {ok:true, steps};
+    } catch (error) {
+      return {ok:false,steps:[...steps,'Blocked · ' + error.message]};
+    }
+  }
+  function resetTargets() {
+    el('target').replaceChildren(new Option('Next cast','next'));
+  }
+  resetTargets();
+  el('mode').value = settings.mode;
+  el('mode').onchange = () => {
+    settings.mode = el('mode').value;
+    save();
+    log('Rehearsal length ' + settings.mode);
+    el('preview').textContent = '';
+  };
+  el('target').onchange = () => { el('preview').textContent = ''; log('Rehearsal start ' + el('target').value); };
+  el('rehearse').onclick = () => {
+    const selected = el('target').value;
+    render();
+    if (el('sim').hidden || el('rehearse').disabled || selected !== el('target').value) return;
+    try {
+      const state = snapshot(window.Game);
+      const start = selected === 'next' ? state.args[1] : Number(selected);
+      const plan = simulate(state,Number(settings.mode),start);
+      const heading = (plan.ok ? 'Rehearsal complete' : 'Rehearsal blocked') + ' · ' + new Date().toLocaleTimeString();
+      const context = start === state.args[1] ? 'Starting from current readings.' :
+        'Future cast index with current resources. Intervening casts and their costs are excluded.';
+      el('preview').textContent = [heading,context,...plan.steps].join('\n');
+      log(heading);
+      plan.steps.forEach(step => log('Simulated · ' + step));
+    } catch (error) {
+      el('preview').textContent = 'Rehearsal stopped · ' + error.message;
+      log(el('preview').textContent);
+    }
+  };
+
   function render() {
     let message = 'Master off.';
     try {
       const g = window.Game, fc = window.FrozenCookies;
+      el('sim').hidden = !(settings.master && settings.rehearsal);
+      el('rehearse').disabled = true;
+      if (el('sim').hidden) el('preview').textContent = '';
+      else if (!settings.dry) el('preview').textContent = 'Enable Dry run to rehearse.';
+      else if (!g?.ready || ![2.031,2.058].includes(g.version)) el('preview').textContent = 'Waiting for a supported game.';
+      else if (el('preview').textContent === 'Enable Dry run to rehearse.') el('preview').textContent = '';
       el('finder').hidden = !(settings.master && settings.combo);
       el('search').disabled = true;
       if (el('finder').hidden || !g?.ready || ![2.031,2.058].includes(g.version)) invalidate();
@@ -289,6 +449,8 @@
       } else {
         const tower = g.Objects['Wizard tower'];
         const m = tower.level > 0 && tower.minigameLoaded && tower.minigame;
+        el('rehearse').disabled = !m || !settings.dry;
+        if (!m && settings.dry && settings.rehearsal) el('preview').textContent = 'Waiting for the Grimoire.';
         message = 'Game ' + g.version + ' · Frozen Cookies ' + (fc ? (fc.branch || '') + fc.version : 'not detected');
         if (fc && fc.version === '2.0.0' && g.version === 2.058) message += ' (outside FC’s tested range)';
         if (settings.status) {
